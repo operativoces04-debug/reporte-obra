@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prueba de miniaturas de Drive</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 16px; max-width: 720px; margin-inline: auto; line-height: 1.4; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 20px 0 6px; }
+  label { display: block; font-size: .85rem; margin-top: 10px; color: #444; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #aaa; border-radius: 8px; }
+  button { padding: 12px 16px; font-size: 16px; border: 0; border-radius: 8px; background: #1a5fb4; color: #fff; margin: 12px 8px 0 0; }
+  button.sec { background: #666; }
+  .ok { color: #1b7f3b; font-weight: 600; }
+  .mal { color: #b3261e; font-weight: 600; }
+  .info { font-size: .85rem; color: #333; background: #f2f2f2; padding: 8px 10px; border-radius: 8px; word-break: break-word; }
+  #grilla { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 8px; }
+  #grilla img { width: 100%; aspect-ratio: 1; object-fit: cover; background: #ddd; border-radius: 4px; }
+  #grande { width: 100%; height: auto; background: #ddd; border-radius: 6px; margin-top: 8px; }
+  textarea { width: 100%; box-sizing: border-box; height: 170px; font-size: 13px; margin-top: 8px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #111; color: #eee; }
+    .info { background: #222; color: #ddd; }
+    input { background: #1c1c1c; color: #eee; border-color: #555; }
+    label { color: #bbb; }
+  }
+</style>
+</head>
+<body>
+<h1>Prueba de miniaturas de Drive</h1>
+<div class="info" id="info"></div>
+
+<label for="fid">Id del archivo de Drive</label>
+<input id="fid" value="1IBfhwUzVtvoZfNG4WfYAsrWOgkXxXhv3" autocapitalize="off" autocorrect="off" spellcheck="false">
+
+<label for="svc">URL del servicio de Apps Script (opcional, solo para el ping)</label>
+<input id="svc" placeholder="https://script.google.com/macros/s/.../exec" autocapitalize="off" autocorrect="off" spellcheck="false">
+
+<button id="run">Ejecutar prueba</button>
+<button id="copy" class="sec">Copiar resultado</button>
+
+<h2>1. Veinte miniaturas (umbral 5 s)</h2>
+<div id="r1">Sin ejecutar.</div>
+<div id="grilla"></div>
+
+<h2>2. Foto grande, 1600 px (umbral 3 s)</h2>
+<div id="r2">Sin ejecutar.</div>
+<img id="grande" alt="">
+
+<h2>3. Ping al servicio (opcional)</h2>
+<div id="r3">Sin ejecutar.</div>
+
+<h2>Resultado para pegar en el chat</h2>
+<textarea id="out" readonly></textarea>
+
+<script>
+// Construye la dirección de una imagen de Drive en un solo punto, para poder ajustarla si Google la cambia.
+function urlDrive(id, ancho, extra) {
+  return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + ancho + (extra ? '&_=' + extra : '');
+}
+
+// Carga una imagen y devuelve { ok, ms, ancho, alto }.
+function cargarImagen(url, img) {
+  return new Promise(function (resolve) {
+    var t0 = performance.now();
+    img.onload = function () {
+      resolve({ ok: img.naturalWidth > 0, ms: performance.now() - t0, ancho: img.naturalWidth, alto: img.naturalHeight });
+    };
+    img.onerror = function () { resolve({ ok: false, ms: performance.now() - t0, ancho: 0, alto: 0 }); };
+    img.src = url;
+  });
+}
+
+var standalone = (window.navigator.standalone === true) || window.matchMedia('(display-mode: standalone)').matches;
+document.getElementById('info').textContent =
+  'Navegador: ' + navigator.userAgent + ' | Pantalla: ' + screen.width + 'x' + screen.height +
+  ' | Instalada en pantalla de inicio: ' + (standalone ? 'sí' : 'no') + ' | En línea: ' + (navigator.onLine ? 'sí' : 'no');
+
+var lineas = [];
+
+function fmt(ms) { return (ms / 1000).toFixed(2) + ' s'; }
+
+document.getElementById('run').onclick = async function () {
+  var id = document.getElementById('fid').value.trim();
+  var svc = document.getElementById('svc').value.trim();
+  var grilla = document.getElementById('grilla');
+  var r1 = document.getElementById('r1'), r2 = document.getElementById('r2'), r3 = document.getElementById('r3');
+  grilla.innerHTML = '';
+  lineas = ['Prueba de miniaturas de Drive', 'Navegador: ' + navigator.userAgent, 'Instalada en pantalla de inicio: ' + (standalone ? 'sí' : 'no')];
+  r1.textContent = 'Cargando...'; r2.textContent = 'Esperando...'; r3.textContent = 'Esperando...';
+
+  // Prueba 1: veinte miniaturas de 320 px. Se añade un parámetro distinto a cada una para que no salgan de la caché.
+  var marca = Date.now();
+  var t0 = performance.now();
+  var promesas = [];
+  for (var i = 0; i < 20; i++) {
+    var img = document.createElement('img');
+    img.alt = '';
+    grilla.appendChild(img);
+    promesas.push(cargarImagen(urlDrive(id, 320, marca + '_' + i), img));
+  }
+  var res = await Promise.all(promesas);
+  var total = performance.now() - t0;
+  var buenas = res.filter(function (r) { return r.ok; }).length;
+  var ok1 = buenas === 20 && total <= 5000;
+  r1.innerHTML = '<span class="' + (ok1 ? 'ok' : 'mal') + '">' + (ok1 ? 'CUMPLE' : 'NO CUMPLE') + '</span> — ' +
+    buenas + ' de 20 cargaron en ' + fmt(total) + (buenas ? ' (tamaño recibido: ' + res[0].ancho + 'x' + res[0].alto + ')' : '');
+  lineas.push('1. Miniaturas: ' + buenas + ' de 20 en ' + fmt(total) + ' -> ' + (ok1 ? 'CUMPLE' : 'NO CUMPLE'));
+
+  // Prueba 2: foto grande de 1600 px.
+  r2.textContent = 'Cargando...';
+  var g = document.getElementById('grande');
+  var rg = await cargarImagen(urlDrive(id, 1600, Date.now()), g);
+  var ok2 = rg.ok && rg.ms <= 3000;
+  r2.innerHTML = '<span class="' + (ok2 ? 'ok' : 'mal') + '">' + (ok2 ? 'CUMPLE' : 'NO CUMPLE') + '</span> — ' +
+    (rg.ok ? 'cargó en ' + fmt(rg.ms) + ' (' + rg.ancho + 'x' + rg.alto + ')' : 'no cargó');
+  lineas.push('2. Foto grande: ' + (rg.ok ? fmt(rg.ms) + ' (' + rg.ancho + 'x' + rg.alto + ')' : 'no cargó') + ' -> ' + (ok2 ? 'CUMPLE' : 'NO CUMPLE'));
+
+  // Prueba 3: ping al servicio con GET (comprueba que Safari puede llamar a Apps Script).
+  if (!svc) {
+    r3.textContent = 'Omitida (no se escribió la URL).';
+    lineas.push('3. Ping al servicio: omitido');
+  } else {
+    r3.textContent = 'Llamando...';
+    var t3 = performance.now();
+    try {
+      var resp = await fetch(svc + (svc.indexOf('?') < 0 ? '?' : '&') + 'accion=ping&_=' + Date.now());
+      var texto = await resp.text();
+      var ms = performance.now() - t3;
+      var ok3 = resp.ok && texto.indexOf('"ok":true') >= 0;
+      r3.innerHTML = '<span class="' + (ok3 ? 'ok' : 'mal') + '">' + (ok3 ? 'FUNCIONA' : 'RESPUESTA INESPERADA') + '</span> — ' + fmt(ms) +
+        '<br><small>' + texto.slice(0, 160).replace(/</g, '&lt;') + '</small>';
+      lineas.push('3. Ping al servicio: ' + fmt(ms) + ' -> ' + (ok3 ? 'FUNCIONA' : 'RESPUESTA INESPERADA: ' + texto.slice(0, 120)));
+    } catch (e) {
+      r3.innerHTML = '<span class="mal">FALLÓ</span> — ' + String(e).replace(/</g, '&lt;');
+      lineas.push('3. Ping al servicio: FALLÓ (' + e + ')');
+    }
+  }
+  document.getElementById('out').value = lineas.join('\n');
+};
+
+document.getElementById('copy').onclick = async function () {
+  var ta = document.getElementById('out');
+  try { await navigator.clipboard.writeText(ta.value); } catch (e) { ta.select(); }
+};
+</script>
+</body>
+</html>
