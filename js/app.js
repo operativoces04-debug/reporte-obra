@@ -1,18 +1,20 @@
 // Reporte de Obra: pantalla de ingreso, inicio (Mis reportes) y cuenta.
-// Parte 1: ingreso, catálogos y funcionamiento sin conexión. El formulario llega en la Parte 2.
+// Parte 1: ingreso, catálogos y sin conexión. Parte 2 (en curso): formulario del reporte con borrador automático.
 import { CONFIG } from './config.js';
 import { h, formatearFecha, haceCuanto, plural, bytesLegibles } from './util.js';
 import { llamar, ErrorApi, esErrorDeSesion } from './api.js';
 import * as db from './db.js';
 import * as sesionMod from './sesion.js';
 import * as datos from './datos.js';
+import { pantallaNuevo, pantallaFormulario } from './formulario.js';
+import { hoyEstimado, esVacio } from './reporte.js';
 
 const raiz = document.getElementById('raiz');
 const vivo = document.getElementById('aviso-vivo');
 
 const estado = {
   sesion: null,
-  pantalla: 'login',      // 'login' | 'inicio' | 'cuenta'
+  pantalla: 'login',      // 'login' | 'inicio' | 'cuenta' | 'nuevo' | 'formulario'
   refrescando: false,
   errorRefresco: '',
   instalarEvento: null,   // Android: evento para mostrar el botón "Instalar"
@@ -190,29 +192,60 @@ function estadoReporte(r) {
 
 async function mostrarInicio() { estado.pantalla = 'inicio'; await pintarInicio(); }
 
+const ETIQUETA_LOCAL = {
+  borrador: { texto: 'Borrador', clase: 'aviso' },
+  pendiente: { texto: 'Por enviar', clase: 'aviso' },
+  enviando: { texto: 'Enviando', clase: 'aviso' },
+  error: { texto: 'Con error', clase: 'neutro' },
+};
+
 async function pintarInicio() {
   if (estado.pantalla !== 'inicio' || !estado.sesion) return;
-  const [cat, rep, sync, pend] = await Promise.all([
-    db.metaGet('catalogos'), db.metaGet('mis_reportes'), db.metaGet('ultima_sync'), datos.pendientes()]);
+  const uid = estado.sesion.usuario.id;
+  const [cat, rep, sync, todos] = await Promise.all([
+    db.metaGet('catalogos'), db.metaGet('mis_reportes'), db.metaGet('ultima_sync'), db.listar('reportes')]);
   if (estado.pantalla !== 'inicio') return;
   const sedes = new Map(((cat && cat.sedes) || []).map((s) => [s.sede_id, s]));
+  const locales = todos.filter((r) => r.estado !== 'enviado' && (!r.usuario_id || r.usuario_id === uid))
+    .sort((a, b) => (a.fecha < b.fecha ? 1 : -1));
+  const borradores = locales.filter((r) => r.estado === 'borrador').length;
+  const porEnviar = locales.length - borradores;
+  const idsLocales = new Set(locales.map((r) => r.reporte_id));
 
-  const filas = ((rep && rep.reportes) || []).map((r) => {
+  const nombreSede = (id) => { const s = sedes.get(id); return s ? `${id}: ${s.nombre}` : id; };
+  const filasLocales = locales.map((r) => {
+    const e = ETIQUETA_LOCAL[r.estado] || ETIQUETA_LOCAL.borrador;
+    const n = (r.actividades || []).length;
+    return h('button', { class: 'fila fila-boton', type: 'button', onclick: () => abrirFormulario(r) },
+      h('div', { class: 'fecha' }, formatearFecha(r.fecha)),
+      h('div', null,
+        h('div', { class: 'sede' }, nombreSede(r.sede_id)),
+        h('div', { class: 'detalle' }, `${n} ${plural(n, 'actividad', 'actividades')}${r.clima ? `. ${r.clima}.` : ''}`),
+        h('span', { class: `etiqueta ${e.clase}` }, e.texto)));
+  });
+  const filasServidor = ((rep && rep.reportes) || []).filter((r) => !idsLocales.has(r.reporte_id)).map((r) => {
     const e = estadoReporte(r);
-    const sede = sedes.get(r.sede_id);
     return h('div', { class: 'fila' },
       h('div', { class: 'fecha' }, formatearFecha(r.fecha)),
       h('div', null,
-        h('div', { class: 'sede' }, sede ? `${r.sede_id}: ${sede.nombre}` : r.sede_id),
+        h('div', { class: 'sede' }, nombreSede(r.sede_id)),
         h('div', { class: 'detalle' },
           `${r.actividades} ${plural(r.actividades, 'actividad', 'actividades')}, ${r.fotos} ${plural(r.fotos, 'foto', 'fotos')}` +
           (r.clima ? `. ${r.clima}.` : '')),
         h('span', { class: `etiqueta ${e.clase}` }, e.texto)));
   });
+  const filas = [...filasLocales, ...filasServidor];
+
+  const partes = [];
+  if (porEnviar) partes.push(`${porEnviar} ${plural(porEnviar, 'reporte', 'reportes')} por enviar`);
+  if (borradores) partes.push(`${borradores} ${plural(borradores, 'borrador', 'borradores')}`);
 
   const btnActualizar = h('button', { class: 'secundario pequeno', onclick: () => refrescar({ manual: true }) },
     estado.refrescando ? 'Actualizando…' : 'Actualizar');
   btnActualizar.disabled = estado.refrescando;
+  const puedeNuevo = !!(cat && cat.sedes.some((s) => s.estado === 'activa'));
+  const btnNuevo = h('button', { class: 'primario', onclick: abrirNuevo }, 'Nuevo reporte');
+  btnNuevo.disabled = !puedeNuevo;
 
   raiz.replaceChildren(
     cabecera(estado.sesion.usuario.nombre, h('button', { onclick: () => { estado.pantalla = 'cuenta'; pintarCuenta(); } }, 'Cuenta')),
@@ -221,13 +254,43 @@ async function pintarInicio() {
       estado.errorRefresco ? nota(estado.errorRefresco, 'error') : null,
       h('div', { class: 'resumen' },
         h('div', null,
-          h('div', { class: 'estado' }, pend.length
-            ? `${pend.length} ${plural(pend.length, 'reporte', 'reportes')} por enviar` : 'Nada pendiente por enviar'),
+          h('div', { class: 'estado' }, partes.length ? partes.join(' y ') : 'Nada pendiente por enviar'),
           h('div', { class: 'sub' }, sync ? `Datos actualizados ${haceCuanto(sync)}` : 'Aún no se han descargado los datos')),
         btnActualizar),
-      h('button', { class: 'primario', disabled: true }, 'Nuevo reporte (próximamente)'),
+      btnNuevo,
+      !puedeNuevo && cat ? h('p', { class: 'vacio' }, 'No tienes sedes activas para reportar. Avisa a la oficina.') : null,
+      !cat ? h('p', { class: 'vacio' }, 'Para crear reportes, primero necesitas descargar los catálogos con señal.') : null,
       filas.length ? h('div', { class: 'lista' }, filas)
         : h('p', { class: 'vacio' }, sync ? 'No hay reportes en las últimas semanas.' : 'Cuando haya señal, aquí aparecerán tus reportes.')));
+}
+
+// ---------- Nuevo reporte y formulario ----------
+const esMio = (r) => !r.usuario_id || r.usuario_id === estado.sesion.usuario.id;
+
+async function abrirNuevo() {
+  const [cat, rep, todos] = await Promise.all([db.metaGet('catalogos'), db.metaGet('mis_reportes'), db.listar('reportes')]);
+  if (!cat) { avisar('Primero necesitas descargar los catálogos con señal.'); return; }
+  estado.pantalla = 'nuevo';
+  pantallaNuevo({ raiz, cat, hoy: hoyEstimado(cat), cabecera, nota,
+    locales: todos.filter((r) => r.estado !== 'enviado' && esMio(r)),
+    enviados: new Set(((rep && rep.reportes) || []).map((r) => r.reporte_id)),
+    alCancelar: mostrarInicio, alAbrir: abrirFormulario });
+}
+
+async function abrirFormulario(reporte) {
+  const cat = await db.metaGet('catalogos');
+  if (!cat) { avisar('No hay catálogos guardados. Conéctate para descargarlos.'); return; }
+  if (!reporte.usuario_id) reporte.usuario_id = estado.sesion.usuario.id;
+  if (!(await db.obtener('reportes', reporte.reporte_id))) await db.poner('reportes', reporte);
+  estado.pantalla = 'formulario';
+  pantallaFormulario({ raiz, reporte, cat, cabecera, nota,
+    guardar: (r) => db.poner('reportes', r),
+    borrar: (r) => db.borrar('reportes', r.reporte_id),
+    salir: async () => {
+      // Un borrador sin ningún dato no se conserva.
+      if (esVacio(reporte)) await db.borrar('reportes', reporte.reporte_id);
+      await mostrarInicio();
+    } });
 }
 
 // ---------- Cuenta ----------
@@ -258,7 +321,7 @@ async function pintarCuenta() {
           h('dt', null, 'Catálogos'), h('dd', null, cat ? `${cat.sedes.length} ${plural(cat.sedes.length, 'sede', 'sedes')}, ${cat.items.length} ítems, ${cat.cargos.length} cargos, ${cat.clima.length} opciones de clima` : 'Sin descargar'),
           h('dt', null, 'Última actualización'), h('dd', null, sync ? haceCuanto(sync) : 'Nunca'),
           h('dt', null, 'Fecha del servidor'), h('dd', null, cat && cat.hoy ? cat.hoy : 'Sin dato'),
-          h('dt', null, 'Reportes por enviar'), h('dd', null, String(pend.length)),
+          h('dt', null, 'Borradores y reportes por enviar'), h('dd', null, String(pend.length)),
           h('dt', null, 'Almacenamiento protegido'), h('dd', null, persistente === null ? 'No disponible' : persistente ? 'Sí' : 'No'),
           h('dt', null, 'Espacio usado'), h('dd', null, uso && uso.usage !== undefined ? bytesLegibles(uso.usage) : 'Sin dato')),
         ...sedesFilas),

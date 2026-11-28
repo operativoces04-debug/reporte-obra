@@ -1,9 +1,9 @@
 // Service worker: guarda la app en el celular para abrirla sin señal y la actualiza al publicar una versión nueva.
 // IMPORTANTE: al cambiar cualquier archivo de la app, subir VERSION aquí y VERSION_APP en js/config.js.
-const VERSION = 'reporte-obra-0.1.0';
+const VERSION = 'reporte-obra-0.2.0';
 const ARCHIVOS = [
   './', './index.html', './manifest.webmanifest', './css/estilos.css',
-  './js/config.js', './js/util.js', './js/api.js', './js/db.js', './js/sesion.js', './js/datos.js', './js/app.js',
+  './js/config.js', './js/util.js', './js/api.js', './js/db.js', './js/sesion.js', './js/datos.js', './js/app.js', './js/reporte.js', './js/formulario.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
 ];
 
