@@ -7,7 +7,8 @@ import * as db from './db.js';
 import * as sesionMod from './sesion.js';
 import * as datos from './datos.js';
 import { pantallaNuevo, pantallaFormulario } from './formulario.js';
-import { hoyEstimado, esVacio } from './reporte.js';
+import { hoyEstimado, esVacio, idAleatorio } from './reporte.js';
+import { comprimirFoto } from './fotos.js';
 
 const raiz = document.getElementById('raiz');
 const vivo = document.getElementById('aviso-vivo');
@@ -277,6 +278,22 @@ async function abrirNuevo() {
     alCancelar: mostrarInicio, alAbrir: abrirFormulario });
 }
 
+// Fotos guardadas en el celular (comprimidas) mientras el reporte no se envía.
+const fotosLocal = {
+  async agregar(archivo, reporte, actividad) {
+    const r = await comprimirFoto(archivo);
+    const foto_id = idAleatorio(12);
+    await db.poner('fotos', { foto_id, reporte_id: reporte.reporte_id, actividad_id: actividad.actividad_id,
+      blob: r.blob, miniatura: r.miniatura, bytes: r.bytes, ancho: r.ancho, alto: r.alto, estado: 'local', creado_en: Date.now() });
+    return { foto_id };
+  },
+  async miniatura(id) { const f = await db.obtener('fotos', id); return f ? f.miniatura : null; },
+  quitar: (id) => db.borrar('fotos', id),
+  async quitarDeReporte(reporte_id) {
+    for (const f of await db.listar('fotos')) if (f.reporte_id === reporte_id) await db.borrar('fotos', f.foto_id);
+  },
+};
+
 async function abrirFormulario(reporte) {
   const cat = await db.metaGet('catalogos');
   if (!cat) { avisar('No hay catálogos guardados. Conéctate para descargarlos.'); return; }
@@ -284,8 +301,9 @@ async function abrirFormulario(reporte) {
   if (!(await db.obtener('reportes', reporte.reporte_id))) await db.poner('reportes', reporte);
   estado.pantalla = 'formulario';
   pantallaFormulario({ raiz, reporte, cat, cabecera, nota,
+    fotos: fotosLocal,
     guardar: (r) => db.poner('reportes', r),
-    borrar: (r) => db.borrar('reportes', r.reporte_id),
+    borrar: async (r) => { await fotosLocal.quitarDeReporte(r.reporte_id); await db.borrar('reportes', r.reporte_id); },
     salir: async () => {
       // Un borrador sin ningún dato no se conserva.
       if (esVacio(reporte)) await db.borrar('reportes', reporte.reporte_id);
@@ -296,7 +314,7 @@ async function abrirFormulario(reporte) {
 // ---------- Cuenta ----------
 async function pintarCuenta() {
   if (estado.pantalla !== 'cuenta' || !estado.sesion) return;
-  const [cat, sync, pend] = await Promise.all([db.metaGet('catalogos'), db.metaGet('ultima_sync'), datos.pendientes()]);
+  const [cat, sync, pend, fotosGuardadas] = await Promise.all([db.metaGet('catalogos'), db.metaGet('ultima_sync'), datos.pendientes(), db.listar('fotos')]);
   const persistente = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : null;
   let uso = null;
   try { if (navigator.storage && navigator.storage.estimate) uso = await navigator.storage.estimate(); } catch (e) { /* sin dato */ }
@@ -322,6 +340,7 @@ async function pintarCuenta() {
           h('dt', null, 'Última actualización'), h('dd', null, sync ? haceCuanto(sync) : 'Nunca'),
           h('dt', null, 'Fecha del servidor'), h('dd', null, cat && cat.hoy ? cat.hoy : 'Sin dato'),
           h('dt', null, 'Borradores y reportes por enviar'), h('dd', null, String(pend.length)),
+          h('dt', null, 'Fotos guardadas'), h('dd', null, `${fotosGuardadas.length} (${bytesLegibles(fotosGuardadas.reduce((t, f) => t + (f.bytes || 0), 0))})`),
           h('dt', null, 'Almacenamiento protegido'), h('dd', null, persistente === null ? 'No disponible' : persistente ? 'Sí' : 'No'),
           h('dt', null, 'Espacio usado'), h('dd', null, uso && uso.usage !== undefined ? bytesLegibles(uso.usage) : 'Sin dato')),
         ...sedesFilas),

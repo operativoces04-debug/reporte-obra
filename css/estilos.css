@@ -126,4 +126,15 @@ textarea { width: 100%; padding: 12px 14px; border: 2px solid var(--linea); bord
 .selector-barra { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; }
 .buscar { margin: 0 16px 8px; min-height: 52px; padding: 0 14px; border: 2px solid var(--linea); border-radius: 12px; background: var(--superficie); }
 .lista-items { flex: 1; overflow-y: auto; background: var(--superficie); border-top: 1px solid var(--linea); padding-bottom: env(safe-area-inset-bottom, 0px); }
+/* Fotos */
+.fotos { display: grid; gap: 10px; }
+.fotos-grilla { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.foto-celda { position: relative; aspect-ratio: 1; }
+.foto-mini { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; background: var(--neutro-fondo); display: block; }
+.foto-quitar { position: absolute; top: 2px; right: 2px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(20,32,43,.78); color: #fff; font-size: 1.5rem; line-height: 1; cursor: pointer; }
+.boton-etiqueta { position: relative; display: flex; align-items: center; justify-content: center; min-height: 52px; padding: 0 18px; border-radius: 12px;
+  border: 2px solid var(--acero-claro); color: var(--acero-claro); font-weight: 700; cursor: pointer; text-align: center; }
+.boton-etiqueta.desactivado { opacity: .55; cursor: not-allowed; border-color: var(--linea); color: var(--tinta-suave); }
+.oculto { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.faltas { margin: 6px 0 0; padding-left: 20px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

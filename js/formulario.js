@@ -1,7 +1,7 @@
 // Pantallas del reporte diario: elegir sede y fecha, y llenar el formulario.
 // El formulario se construye una vez y se actualiza por partes para no perder el teclado ni la posición.
 import { h, plural, formatearFecha } from './util.js';
-import { LIMITES, fechasPermitidas, nuevoReporte, nuevaActividad, compararCodigos, reporteId, totalPersonal } from './reporte.js';
+import { LIMITES, fechasPermitidas, nuevoReporte, nuevaActividad, compararCodigos, reporteId, totalPersonal, validarParaEnvio } from './reporte.js';
 
 const sinTildes = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -59,7 +59,8 @@ function abrirSelectorItem(items, actual, alElegir) {
 }
 
 // ---------- Formulario ----------
-export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar, borrar, salir }) {
+// fotos: { agregar(archivo, reporte, actividad) -> { foto_id }, miniatura(foto_id) -> Blob|null, quitar(foto_id) }
+export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar, borrar, salir, fotos }) {
   const sede = cat.sedes.find((s) => s.sede_id === reporte.sede_id);
   const items = cat.items.filter((i) => i.sede_id === reporte.sede_id).sort((a, b) => compararCodigos(a.codigo_item, b.codigo_item));
   const estadoGuardado = h('span', { class: 'sub' }, 'Borrador guardado en este celular');
@@ -73,12 +74,20 @@ export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar
     await guardar(reporte);
     estadoGuardado.textContent = 'Borrador guardado en este celular';
   }
-  const marcar = () => { sucio = true; estadoGuardado.textContent = 'Guardando…'; clearTimeout(temporizador); temporizador = setTimeout(vaciar, 600); };
+  const marcar = () => { sucio = true; estadoGuardado.textContent = 'Guardando…'; clearTimeout(temporizador); temporizador = setTimeout(vaciar, 600); actualizarRevision(); };
+  const procesos = new Set();                 // fotos que se están comprimiendo
+  const progresos = new Map();                // actividad_id -> texto de avance
+  const avisosFotos = new Map();              // actividad_id -> mensajes
+  const urlsTarjeta = new Map();              // actividad_id -> direcciones temporales de miniaturas
+  const soltarUrls = (id) => { (urlsTarjeta.get(id) || []).forEach((u) => URL.revokeObjectURL(u)); urlsTarjeta.delete(id); };
+  const soltarTodas = () => [...urlsTarjeta.keys()].forEach(soltarUrls);
   const alOcultar = () => { if (document.visibilityState === 'hidden') vaciar(); };
   document.addEventListener('visibilitychange', alOcultar);
   window.addEventListener('pagehide', vaciar);
   const terminar = async (accion) => {
+    await Promise.all([...procesos]);         // no se sale con una foto a medio guardar
     await vaciar();
+    soltarTodas();
     document.removeEventListener('visibilitychange', alOcultar);
     window.removeEventListener('pagehide', vaciar);
     await accion();
@@ -129,6 +138,72 @@ export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar
   // Actividades
   const contAct = h('div', { class: 'actividades' });
   const btnAgregar = h('button', { class: 'secundario', type: 'button', onclick: () => { reporte.actividades.push(nuevaActividad()); pintarActividades(); marcar(); } }, 'Agregar actividad');
+  const repintarTarjeta = (a) => {
+    const i = reporte.actividades.indexOf(a);
+    if (i < 0 || !contAct.children[i]) return;
+    soltarUrls(a.actividad_id);
+    contAct.children[i].replaceWith(tarjeta(a, i));
+  };
+  const motivo = (e) => (e && e.message === 'imagen_no_valida' ? 'no es una imagen válida'
+    : e && e.message === 'foto_muy_grande' ? 'pesa demasiado'
+    : e && e.name === 'QuotaExceededError' ? 'falta espacio en el celular' : 'no se pudo procesar');
+  async function agregarFotos(a, archivos) {
+    if (!archivos.length || progresos.has(a.actividad_id)) return;
+    const cupo = Math.max(0, LIMITES.fotosActividad - a.fotos.length);
+    const lista = archivos.slice(0, cupo);
+    const trabajo = (async () => {
+      const problemas = [];
+      if (archivos.length > lista.length) problemas.push(`Solo caben ${LIMITES.fotosActividad} fotos por actividad; se omitieron ${archivos.length - lista.length}.`);
+      for (let k = 0; k < lista.length; k++) {
+        progresos.set(a.actividad_id, `Procesando foto ${k + 1} de ${lista.length}…`);
+        repintarTarjeta(a);
+        try {
+          const { foto_id } = await fotos.agregar(lista[k], reporte, a);
+          if (!reporte.actividades.includes(a)) { await fotos.quitar(foto_id); continue; }   // la actividad se quitó mientras tanto
+          a.fotos.push({ foto_id, orden: a.fotos.length + 1 });
+          marcar();
+        } catch (e) {
+          problemas.push(`«${lista[k].name || 'foto'}»: ${motivo(e)}.`);
+        }
+      }
+      progresos.delete(a.actividad_id);
+      avisosFotos.set(a.actividad_id, problemas);
+      repintarTarjeta(a);
+    })();
+    procesos.add(trabajo);
+    try { await trabajo; } finally { procesos.delete(trabajo); }
+  }
+  async function quitarFoto(a, k) {
+    if (!window.confirm('¿Quitar esta foto?')) return;
+    const [f] = a.fotos.splice(k, 1);
+    a.fotos.forEach((x, n) => { x.orden = n + 1; });
+    await fotos.quitar(f.foto_id);
+    repintarTarjeta(a); marcar();
+  }
+  function seccionFotos(a) {
+    const urls = []; urlsTarjeta.set(a.actividad_id, urls);
+    const ocupada = progresos.has(a.actividad_id);
+    const grilla = h('div', { class: 'fotos-grilla' });
+    a.fotos.forEach((f, k) => {
+      const img = h('img', { class: 'foto-mini', alt: `Foto ${k + 1} de la actividad ${reporte.actividades.indexOf(a) + 1}` });
+      fotos.miniatura(f.foto_id).then((blob) => {
+        if (blob && urlsTarjeta.get(a.actividad_id) === urls) { const u = URL.createObjectURL(blob); urls.push(u); img.src = u; }
+      }).catch(() => {});
+      grilla.append(h('div', { class: 'foto-celda' }, img,
+        h('button', { type: 'button', class: 'foto-quitar', 'aria-label': `Quitar foto ${k + 1}`, onclick: () => quitarFoto(a, k) }, '×')));
+    });
+    const entrada = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'oculto',
+      onchange: (ev) => { const lista = [...ev.target.files]; ev.target.value = ''; agregarFotos(a, lista); } });
+    if (ocupada || a.fotos.length >= LIMITES.fotosActividad) entrada.disabled = true;
+    const etiqueta = h('label', { class: 'boton-etiqueta' + (entrada.disabled ? ' desactivado' : '') },
+      ocupada ? progresos.get(a.actividad_id) : a.fotos.length >= LIMITES.fotosActividad ? 'Máximo de fotos alcanzado' : (a.fotos.length ? 'Agregar más fotos' : 'Agregar fotos'),
+      entrada);
+    const avisos = (avisosFotos.get(a.actividad_id) || []).map((t) => nota(t, 'aviso'));
+    return h('div', { class: 'fotos' },
+      h('p', { class: 'sub' }, `Fotos: ${a.fotos.length} de ${LIMITES.fotosActividad}. Necesitas al menos una.`),
+      a.fotos.length ? grilla : null, etiqueta, ...avisos);
+  }
+
   const tarjeta = (a, i) => {
     const txt = h('textarea', { rows: '3', maxlength: String(LIMITES.textoActividad), 'aria-label': `Descripción de la actividad ${i + 1}`, placeholder: '¿Qué se hizo?' });
     txt.value = a.texto;
@@ -142,20 +217,34 @@ export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar
     const quitar = () => {
       const conDatos = a.texto.trim() || a.codigo_item || a.fotos.length;
       if (conDatos && !window.confirm(`¿Quitar la actividad ${i + 1}?`)) return;
-      reporte.actividades.splice(i, 1); pintarActividades(); marcar();
+      const quitadas = a.fotos.map((f) => f.foto_id);
+      reporte.actividades.splice(i, 1);
+      soltarUrls(a.actividad_id);
+      quitadas.forEach((id) => fotos.quitar(id));
+      pintarActividades(); marcar();
     };
     return h('section', { class: 'actividad' },
       h('div', { class: 'actividad-cab' }, h('h3', null, `Actividad ${i + 1}`),
         h('button', { class: 'secundario pequeno', type: 'button', onclick: quitar }, 'Quitar')),
       txt, btnItem,
-      h('p', { class: 'sub' }, `Fotos: ${a.fotos.length} de ${LIMITES.fotosActividad}. El selector de fotos se activa en el siguiente paso.`));
+      seccionFotos(a));
   };
   function pintarActividades() {
+    soltarTodas();
     contAct.replaceChildren(...reporte.actividades.map(tarjeta));
     btnAgregar.disabled = reporte.actividades.length >= LIMITES.actividades;
     btnAgregar.textContent = reporte.actividades.length >= LIMITES.actividades ? `Máximo ${LIMITES.actividades} actividades` : 'Agregar actividad';
   }
   pintarActividades(); actualizarTotal();
+
+  const revision = h('div', { id: 'revision' });
+  function actualizarRevision() {
+    const faltas = validarParaEnvio(reporte, cat);
+    revision.replaceChildren(faltas.length
+      ? nota('Para poder enviar este reporte falta:', 'aviso', h('ul', { class: 'faltas' }, faltas.map((t) => h('li', null, t))))
+      : nota('Listo para enviar. El botón de enviar se activa en el siguiente paso.', 'ok'));
+  }
+  actualizarRevision();
 
   const eliminar = async () => {
     if (!window.confirm('¿Eliminar este borrador? No se puede recuperar.')) return;
@@ -171,6 +260,6 @@ export function pantallaFormulario({ raiz, reporte, cat, cabecera, nota, guardar
       h('section', { class: 'bloque' }, h('h2', null, 'Personal por cargo'), ...cat.cargos.map(filaCargo), total),
       h('section', { class: 'bloque' }, h('h2', null, 'Observaciones'), obs, contObs),
       h('h2', { class: 'titulo-seccion' }, 'Actividades'),
-      contAct, btnAgregar,
+      contAct, btnAgregar, revision,
       h('button', { class: 'peligro', type: 'button', onclick: eliminar }, 'Eliminar borrador')));
 }
